@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Uber India Fare Predictor</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+</head>
+<body>
+  <div class="container">
+    <!-- Map Section -->
+    <div class="map-card">
+      <div id="map"></div>
+      <p class="map-instruction">📍 <strong>Uber Mode:</strong> Type your pickup & dropoff places or click on the map.</p>
+    </div>
+
+    <!-- Controls Form -->
+    <div class="form-card">
+      <h2>Uber India Fare Predictor</h2>
+      <p class="subtitle">Search places dynamically as you type (Pune, INR ₹)</p>
+
+      <form action="/predict" method="POST" autocomplete="off">
+        <!-- Model Selector -->
+        <div class="field" style="margin-bottom: 12px;">
+          <label>Select ML Algorithm</label>
+          <select name="ml_model" style="border-color: #38bdf8;">
+            <option value="random_forest" selected>Random Forest Regressor (Ensemble Bagging)</option>
+            <option value="gradient_boosting">Gradient Boosting Regressor (Sequential Boosting)</option>
+            <option value="linear_regression">Linear Regression (Baseline OLS)</option>
+          </select>
+        </div>
+
+        <!-- Uber-Style Live Autocomplete Pickup -->
+        <div class="field autocomplete-wrapper" style="margin-bottom: 12px;">
+          <label>Pickup Location</label>
+          <input type="text" id="p_address" placeholder="Where from? (e.g. Karvenagar, Swargate)" 
+                 oninput="handleSearch(this.value, 'pickup')">
+          <div id="p_suggestions" class="suggestions-box"></div>
+        </div>
+
+        <!-- Uber-Style Live Autocomplete Dropoff -->
+        <div class="field autocomplete-wrapper" style="margin-bottom: 12px;">
+          <label>Dropoff Location</label>
+          <input type="text" id="d_address" placeholder="Where to? (e.g. Hinjewadi Phase 1, Airport)" 
+                 oninput="handleSearch(this.value, 'dropoff')">
+          <div id="d_suggestions" class="suggestions-box"></div>
+        </div>
+
+        <!-- Hidden coordinates updated automatically -->
+        <input type="hidden" id="p_lat" name="pickup_latitude" value="18.4912">
+        <input type="hidden" id="p_lon" name="pickup_longitude" value="73.8218">
+        <input type="hidden" id="d_lat" name="dropoff_latitude" value="18.5314">
+        <input type="hidden" id="d_lon" name="dropoff_longitude" value="73.8446">
+
+        <!-- Passengers & Tiers -->
+        <div class="row">
+          <div class="field">
+            <label>Passengers</label>
+            <select name="passenger_count">
+              <option value="1">1 Passenger</option>
+              <option value="2">2 Passengers</option>
+              <option value="3">3 Passengers</option>
+              <option value="4">4 Passengers</option>
+              <option value="5">5 Passengers</option>
+              <option value="6">6 Passengers</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>Ride Tier</label>
+            <select name="ride_tier">
+              <option value="uber_moto">Uber Moto (Bike)</option>
+              <option value="uber_auto">Uber Auto (3-Wheeler)</option>
+              <option value="uber_go" selected>Uber Go (Hatchback)</option>
+              <option value="uber_premier">Uber Premier (Sedan)</option>
+              <option value="uber_xl">Uber XL (SUV)</option>
+            </select>
+          </div>
+        </div>
+
+        <button type="submit">Predict Fare (₹)</button>
+      </form>
+
+      {% if result %}
+      <div class="result-box">
+        <h3>Estimated Fare: <span class="price">{{ result.estimated_fare }}</span></h3>
+        <p><strong>Distance:</strong> {{ result.distance_km }}</p>
+        <p><strong>Service Tier:</strong> {{ result.tier }}</p>
+        <p><strong>Model Used:</strong> {{ result.model_used }}</p>
+      </div>
+      {% endif %}
+    </div>
+  </div>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script>
+    // Initialize map centered in Pune
+    const map = L.map('map').setView([18.5204, 73.8567], 13);
+
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      attribution: '&copy; OpenStreetMap contributors'
+    }).addTo(map);
+
+    let pickupMarker = L.marker([18.4912, 73.8218]).addTo(map).bindPopup("Pickup (Karvenagar)").openPopup();
+    let dropoffMarker = L.marker([18.5314, 73.8446]).addTo(map).bindPopup("Dropoff (Shivajinagar)");
+
+    // Debounce timer for smooth typing without spamming requests
+    let searchTimeout = null;
+
+    function handleSearch(query, type) {
+      clearTimeout(searchTimeout);
+      const suggestionsBox = document.getElementById(type === 'pickup' ? 'p_suggestions' : 'd_suggestions');
+
+      if (!query || query.trim().length < 3) {
+        suggestionsBox.innerHTML = '';
+        suggestionsBox.style.display = 'none';
+        return;
+      }
+
+      searchTimeout = setTimeout(async () => {
+        // Automatically prioritizes Pune results
+        const searchQuery = query.toLowerCase().includes('pune') ? query : `${query}, Pune, Maharashtra`;
+        const url = `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(searchQuery)}&countrycodes=in&limit=5`;
+
+        try {
+          const res = await fetch(url);
+          const data = await res.json();
+          renderSuggestions(data, type);
+        } catch (e) {
+          console.error("Search failed:", e);
+        }
+      }, 350);
+    }
+
+    function renderSuggestions(places, type) {
+      const box = document.getElementById(type === 'pickup' ? 'p_suggestions' : 'd_suggestions');
+      box.innerHTML = '';
+
+      if (!places || places.length === 0) {
+        box.style.display = 'none';
+        return;
+      }
+
+      places.forEach(place => {
+        const item = document.createElement('div');
+        item.className = 'suggestion-item';
+        
+        // Shorten long OSM names to readable parts
+        const parts = place.display_name.split(',');
+        const mainTitle = parts.slice(0, 2).join(',');
+        const subTitle = parts.slice(2, 5).join(',');
+
+        item.innerHTML = `<strong>📍 ${mainTitle}</strong><small>${subTitle}</small>`;
+        
+        item.onclick = () => {
+          selectLocation(place, type);
+        };
+        box.appendChild(item);
+      });
+
+      box.style.display = 'block';
+    }
+
+    function selectLocation(place, type) {
+      const lat = parseFloat(parseFloat(place.lat).toFixed(6));
+      const lon = parseFloat(parseFloat(place.lon).toFixed(6));
+      const shortName = place.display_name.split(',').slice(0, 3).join(',');
+
+      if (type === 'pickup') {
+        document.getElementById('p_address').value = shortName;
+        document.getElementById('p_lat').value = lat;
+        document.getElementById('p_lon').value = lon;
+        document.getElementById('p_suggestions').style.display = 'none';
+
+        if (pickupMarker) map.removeLayer(pickupMarker);
+        pickupMarker = L.marker([lat, lon]).addTo(map).bindPopup(`Pickup: ${shortName}`).openPopup();
+        map.panTo([lat, lon]);
+      } else {
+        document.getElementById('d_address').value = shortName;
+        document.getElementById('d_lat').value = lat;
+        document.getElementById('d_lon').value = lon;
+        document.getElementById('d_suggestions').style.display = 'none';
+
+        if (dropoffMarker) map.removeLayer(dropoffMarker);
+        dropoffMarker = L.marker([lat, lon]).addTo(map).bindPopup(`Dropoff: ${shortName}`).openPopup();
+        map.panTo([lat, lon]);
+      }
+    }
+
+    // Close suggestions box if user clicks outside
+    document.addEventListener('click', function(e) {
+      if (!e.target.closest('.autocomplete-wrapper')) {
+        document.getElementById('p_suggestions').style.display = 'none';
+        document.getElementById('d_suggestions').style.display = 'none';
+      }
+    });
+
+    // Map Click Pin Handler
+    map.on('click', async function(e) {
+      const lat = parseFloat(e.latlng.lat.toFixed(6));
+      const lon = parseFloat(e.latlng.lng.toFixed(6));
+
+      if (!pickupMarker) {
+        pickupMarker = L.marker([lat, lon]).addTo(map).bindPopup("Pickup").openPopup();
+        document.getElementById('p_lat').value = lat;
+        document.getElementById('p_lon').value = lon;
+        await reverseLookup(lat, lon, 'p_address');
+      } else if (!dropoffMarker) {
+        dropoffMarker = L.marker([lat, lon]).addTo(map).bindPopup("Dropoff").openPopup();
+        document.getElementById('d_lat').value = lat;
+        document.getElementById('d_lon').value = lon;
+        await reverseLookup(lat, lon, 'd_address');
+      } else {
+        map.removeLayer(pickupMarker);
+        map.removeLayer(dropoffMarker);
+        pickupMarker = L.marker([lat, lon]).addTo(map).bindPopup("Pickup").openPopup();
+        dropoffMarker = null;
+        document.getElementById('p_lat').value = lat;
+        document.getElementById('p_lon').value = lon;
+        document.getElementById('d_lat').value = '';
+        document.getElementById('d_lon').value = '';
+        document.getElementById('d_address').value = '';
+        await reverseLookup(lat, lon, 'p_address');
+      }
+    });
+
+    async function reverseLookup(lat, lon, targetId) {
+      try {
+        const res = await fetch(`https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lon}`);
+        const data = await res.json();
+        if (data && data.display_name) {
+          document.getElementById(targetId).value = data.display_name.split(',').slice(0, 3).join(',');
+        }
+      } catch (e) {
+        console.error(e);
+      }
+    }
+  </script>
+</body>
+</html>

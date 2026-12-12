@@ -1,0 +1,34 @@
+# Virtual environments
+venv/
+.venv/
+env/
+ENV/
+pyvenv.cfg
+Activate.ps1
+activate
+activate.bat
+activate.fish
+deactivate.bat
+
+# Python bytecode & caches
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Compiled binaries / Windows executables
+*.exe
+*.dll
+*.so
+
+# Environment & secrets
+.env
+.env.*
+
+# Generated model artifacts (auto-trained on first run if absent)
+*.pkl
+
+# IDE & OS files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
